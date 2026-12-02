@@ -95,6 +95,12 @@ def _lags_from_freshness(lines: list[str]) -> dict[str, float]:
         feed = _LABEL_TO_FEED.get(m.group(1))
         if not feed:                              # 'MRMS recent'
             continue
+        # store already holds everything the source has published (e.g. TEMP
+        # vs NARR's ~monthly releases): re-running the updater cannot help, and
+        # the 227 MB NARR re-download blocked the hourly nowcast for up to
+        # 3.5 h every cooldown cycle (2026-12-02). Not a stall -> no heal.
+        if "caught up to the source" in l:
+            continue
         lag = float(m.group(2)) / (24.0 if m.group(3) == "h" else 1.0)
         out[feed] = lag
     return out
