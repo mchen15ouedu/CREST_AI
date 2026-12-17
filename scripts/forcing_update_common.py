@@ -160,3 +160,17 @@ def update_month(*, var: str, year: int, month: int, produce, api, dry_run: bool
     more = f", capped (rerun for the rest)" if capped else ""
     return (f"{year}-{month:02d}: uploaded +{len(new)} {source} member(s) "
             f"({len(have)} kept{tail}{more})")
+
+
+def list_folder(api, folder: str) -> list[str]:
+    """Repo paths of the files under `folder`, or [] if it does not exist.
+
+    Lists only that folder: list_repo_files walks the whole dataset (~38k files,
+    mostly events/ frames), and a 504 on one of its pages cost the 2026-12-17
+    02-06Z nowcasts."""
+    from huggingface_hub.utils import EntryNotFoundError
+    try:
+        return [x.path for x in api.list_repo_tree(HF_REPO, folder.strip("/"), repo_type="dataset",
+                                                   recursive=True) if hasattr(x, "size")]
+    except EntryNotFoundError:
+        return []

@@ -142,16 +142,22 @@ def _latest_member(names, var) -> datetime | None:
     return best
 
 
+def _list_folder(api, folder: str) -> list[str]:
+    """Files under one folder: listing the whole dataset (~38k files) can 504."""
+    return [x.path for x in api.list_repo_tree(HF_REPO, folder, repo_type="dataset",
+                                               recursive=True) if hasattr(x, "size")]
+
+
 def check_store_var(api, var: str) -> tuple[datetime | None, str | None]:
     """Latest available timestep for a store-backed forcing var (mrms/pet/temp).
 
-    Lists the repo, picks the newest month tar, and (falling back to the newest
+    Lists its folder, picks the newest month tar, and (falling back to the newest
     year tar) reads the newest member inside it. Returns (latest, error)."""
     from huggingface_hub import hf_hub_download
     try:
-        files = api.list_repo_files(HF_REPO, repo_type="dataset")
+        files = _list_folder(api, var)
     except Exception as e:
-        return None, f"list_repo_files failed: {e}"
+        return None, f"dataset listing failed: {e}"
     months = sorted(f for f in files
                     if re.match(rf"{var}/\d{{4}}/{var}_\d{{4}}_\d{{2}}\.tar$", f))
     years = sorted(f for f in files if re.match(rf"{var}/{var}_\d{{4}}\.tar$", f))
@@ -176,7 +182,7 @@ def store_month_gaps(api, var: str) -> list[str]:
     a hole the newest-member check cannot see (TEMP 2026-08: PSL's 2026-10-07
     rewrite of the NARR year file has no August, September ingested past it)."""
     try:
-        files = api.list_repo_files(HF_REPO, repo_type="dataset")
+        files = _list_folder(api, var)
     except Exception:
         return []
     have = sorted({(int(m.group(1)), int(m.group(2))) for f in files
@@ -197,9 +203,9 @@ def check_mrms_recent(api) -> tuple[datetime | None, str | None]:
     """Newest loose Pass1 hour in mrms_recent/ (no download — names carry the
     timestamp). This is the nowcasting feed, refreshed every 6 h."""
     try:
-        files = api.list_repo_files(HF_REPO, repo_type="dataset")
+        files = _list_folder(api, "mrms_recent")
     except Exception as e:
-        return None, f"list_repo_files failed: {e}"
+        return None, f"dataset listing failed: {e}"
     best = None
     for f in files:
         m = re.match(r"mrms_recent/mrms1h_pass1_(\d{10})\.pqf$", f)

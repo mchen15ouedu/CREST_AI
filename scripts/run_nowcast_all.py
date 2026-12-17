@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import truststore
 truststore.inject_into_ssl()
 
-from forcing_update_common import HF_REPO, hf_token                             # noqa: E402
+from forcing_update_common import HF_REPO, hf_token, list_folder                # noqa: E402
 
 MODEL_REPO = "vincewin/CREST_nowcast_model"
 DATA_REPO = "vincewin/CREST_nowcast_data"
@@ -548,7 +548,7 @@ def main() -> int:
     boxes = _grid_boxes(lon, lat, area)
 
     # -- precip window: mrms_recent first, Pass2 tar fallback ------------------
-    files = api.list_repo_files(HF_REPO, repo_type="dataset")
+    files = list_folder(api, RECENT_PREFIX) + list_folder(api, "nowcast")
     recent = _recent_hours(files)
     if not recent:
         print("nowcast: no mrms_recent hours in store — cannot set issue time")

@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import truststore
 truststore.inject_into_ssl()
 
-from forcing_update_common import HF_REPO, hf_token                             # noqa: E402
+from forcing_update_common import HF_REPO, hf_token, list_folder                # noqa: E402
 from update_mrms import MRMS_GRID                                               # noqa: E402
 from hf_data.forcing_archive import read_pqf, store_bytes                     # noqa: E402
 
@@ -139,8 +139,7 @@ def main() -> int:
     from huggingface_hub import (HfApi, CommitOperationAdd, CommitOperationDelete,
                                  hf_hub_download)
     api = HfApi(token=hf_token())
-    all_files = api.list_repo_files(HF_REPO, repo_type="dataset")
-    stored = [f for f in all_files if f.startswith(PREFIX)]
+    stored = list_folder(api, PREFIX)
     have = {h for f in stored if (h := _parse_hour(f)) is not None}
 
     now = _utc_hour_floor()
@@ -167,7 +166,7 @@ def main() -> int:
     ops += [CommitOperationDelete(f) for f in stale]
 
     # -- radar frames: render any 7-day hour that has a PQF but no PNG --------
-    frame_stored = [f for f in all_files if f.startswith(FRAME_PREFIX)]
+    frame_stored = list_folder(api, FRAME_PREFIX)
     frame_have = {h for f in frame_stored if (h := _parse_hour(f)) is not None}
     fcut = now - timedelta(days=FRAME_KEEP_DAYS)
     want_frames = sorted(((have | set(added)) - frame_have), reverse=True)
