@@ -30,6 +30,7 @@ import gzip
 import os
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -50,6 +51,12 @@ MRMS_GRID = (-130.0, 20.0, 0.01, 3500, 7000, -9999.0)
 LAG = timedelta(hours=6)                 # mtarchive posts within a few hours
 MONTH_FMT = "mrms/%Y/mrms_%Y_%m.tar"
 MEMBER_FMT = "mrms_corr_%Y%m%d%H.pqf"    # existing store naming
+# Consecutive unanswered requests after which a month's remaining hours wait for
+# the next run. A missing hour is a quick 404; a hanging mirror costs the full
+# 90 s each, and 106 of those held the updater for 2.6 h on 2026-12-21, so the
+# hourly nowcast missed 19-21Z.
+MAX_NET_FAILS = 3
+_net_fails = 0
 MEMBER_PATS = [r"mrms_corr_(\d{10})\.pqf$", r"mrms_(\d{10})\.pqf$"]
 
 
@@ -59,13 +66,25 @@ def _product(t: datetime) -> str:
 
 def produce(t: datetime) -> bytes | None:
     """Fetch one MRMS hour and return PQF bytes on MRMS_GRID, or None (lag/gap)."""
+    global _net_fails
+    if _net_fails >= MAX_NET_FAILS:
+        return None                                   # mirror not answering
     prod = _product(t)
     url = (f"{BASE_URL}/{t:%Y/%m/%d}/mrms/ncep/{prod}/"
            f"{prod}_00.00_{t:%Y%m%d}-{t:%H}0000.grib2.gz")
     try:
         raw = urllib.request.urlopen(url, timeout=90).read()
-    except Exception:
+    except urllib.error.HTTPError:
+        _net_fails = 0
         return None                                   # not posted yet / gap
+    except Exception as e:
+        _net_fails += 1
+        if _net_fails == MAX_NET_FAILS:
+            print(f"  [mrms] WARNING: {MAX_NET_FAILS} requests in a row got no answer "
+                  f"({type(e).__name__}); leaving this month's other missing hours "
+                  f"for the next run")
+        return None
+    _net_fails = 0
     gpath = os.path.join(tempfile.gettempdir(), "_mrms_dl.grib2")
     with open(gpath, "wb") as fh:
         fh.write(gzip.decompress(raw))
@@ -98,7 +117,9 @@ def main() -> int:
 
     from huggingface_hub import HfApi
     api = HfApi(token=hf_token())
+    global _net_fails
     for y, m in scan_months(args.back_days, args.months):
+        _net_fails = 0                                # each month gets its own tries
         try:
             print(update_month(
                 var="mrms", year=y, month=m, produce=produce, api=api,

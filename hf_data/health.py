@@ -44,7 +44,9 @@ TICK_MAX_H = float(os.environ.get("HEALTH_TICK_MAX_H", "2"))
 # (2026-08-17) and the tick age alone could not say busy from dead
 WEDGE_MAX_H = float(os.environ.get("HEALTH_WEDGE_MAX_H", "4"))
 UNCLAIMED_MAX_H = float(os.environ.get("HEALTH_UNCLAIMED_MAX_H", "6"))
-QUEUE_REFRESH_MAX_S = 120.0
+# a refresh starts only when someone asks and takes ~2-3 min, so 120 s called a
+# healthy queue stale on nearly every check
+QUEUE_REFRESH_MAX_S = 600.0
 
 _cache = {"t": 0.0, "snap": None}
 _lock = threading.Lock()
