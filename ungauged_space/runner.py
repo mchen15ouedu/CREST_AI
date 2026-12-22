@@ -32,13 +32,11 @@ Space variables (Settings -> Variables):
   UNGAUGED_LIMIT     cap points (0 = all) — for smoke tests
 Secret: HF_TOKEN (write access — uploads to CREST_data and CREST_fleet).
 """
-import multiprocessing
 import os
 import shutil
 import subprocess
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 SRC = "/app/src"
@@ -48,6 +46,14 @@ CONUS = (-125.5, 24.0, -66.5, 50.0)          # (w, s, e, n)
 CREST_AI_GIT = "https://github.com/mchen15ouedu/CREST_AI.git"
 state = {"phase": "booting", "passes": 0, "t0": None, "ok": 0, "fail": 0,
          "uploaded": 0, "last_min": 0.0}
+SELF = os.path.abspath(__file__)       # before warm_loop changes the directory
+MAIN_STALL_S = 60 * 60                 # main loop silent this long -> relaunch
+_hb = None                             # watchdog.Heartbeat, set by warm_loop
+
+
+def _beat():
+    if _hb is not None:
+        _hb.beat()
 
 
 def _log(msg: str):
@@ -308,7 +314,7 @@ def _current_t0():
 
 
 def run_pass(t0):
-    from hf_data import ungaugednow_store
+    from hf_data import ungaugednow_store, watchdog
     pts = _all_points()
     # gaps first: points not yet in the served parquet are computed before
     # refreshing already-served ones, so map coverage grows at full speed
@@ -344,59 +350,54 @@ def run_pass(t0):
         except Exception as e:
             _log(f"  PARQUET UPLOAD FAILED: {type(e).__name__}: {e}")
 
-    # spawn, not fork: by now this process has run hf-xet downloads (seeding,
-    # virtualpoints, nowcaststore) whose runtime threads + locks a forked worker
-    # inherits mid-state - the gauge fleet's workers deadlocked on exactly that.
-    # Spawned workers re-import this file (guarded __main__) and get os.environ,
-    # sys.path (incl. SRC) and the cwd from this process; run_one's args and
-    # return value are plain picklable data
-    with ProcessPoolExecutor(max_workers=workers,
-                             mp_context=multiprocessing.get_context("spawn")) as pool:
-        futs = {}
-        for p in pts:
-            k_spd, k_base = _keys_for(p["id"], p["lon"])
-            force = k_spd not in _uploaded_keys and k_base not in _uploaded_keys
-            futs[pool.submit(run_one, p["id"], t0_iso, force)] = p["id"]
-        last_pub = 0
-        last_hw_saved = 0
-        last_note = time.time()
-        for i, fu in enumerate(as_completed(futs), 1):
-            try:
-                r = fu.result()
-            except Exception as e:
-                r = {"vp": futs[fu], "ok": False, "reason": f"{type(e).__name__}: {e}"}
-            if r.get("ok"):
-                ok += 1
-                if r.get("fleet"):
-                    _queue_fleet(r["fleet"])        # batched: 1 commit per flush
-                if r.get("injected"):
-                    rows.append(r)                  # nowcast parquet: routed points only
-                    _carry[str(r["vp"])] = {        # fresh entry supersedes carried one
-                        "vp": str(r["vp"]), "lat": r.get("lat"), "lon": r.get("lon"),
-                        "area_km2": r.get("area_km2"), "q": r.get("q"),
-                        "history": r.get("history"), "t0": t0_str}
-                if not r.get("has_upstream") and r["vp"] not in _ineligible:
-                    _ineligible.add(r["vp"])         # headwater: drop from nowcast for good
-                    new_headwater += 1
-            else:
-                fail += 1
-            # the first completion, every 25th, and at least every 15 min while
-            # points complete: a cold pass (every point warms up from scratch
-            # after a restart) runs for hours, and a slow pass must not look
-            # like a hung one
-            if i == 1 or i % 25 == 0 or time.time() - last_note > 900:
-                last_note = time.time()
-                _log(f"  {i}/{len(pts)} done ({ok} ok, {fail} fail, {up} up, "
-                     f"{len(rows)} routed, {new_headwater} new headwater, "
-                     f"{(time.time() - t_start) / 60:.0f} min)")
-            if (len(rows) - last_pub >= PUBLISH_EVERY
-                    or _pending_fleet_bytes() > 150e6):
-                _publish()
-                up += _flush_fleet()
-                last_pub = len(rows)
-                if new_headwater and new_headwater != last_hw_saved:
-                    _save_ineligible()          # persist through mid-pass restarts
-                    last_hw_saved = new_headwater
+    # supervised, spawned workers (hf_data/watchdog.py): one that hangs is traced,
+    # killed and replaced. They re-import this file (guarded __main__) and get
+    # os.environ, sys.path (incl. SRC) and the cwd from this process; run_one's
+    # args and return value are plain picklable data
+    tasks = []
+    for p in pts:
+        k_spd, k_base = _keys_for(p["id"], p["lon"])
+        force = k_spd not in _uploaded_keys and k_base not in _uploaded_keys
+        tasks.append((p["id"], (p["id"], t0_iso, force)))
+    last_pub = 0
+    last_hw_saved = 0
+    last_note = time.time()
+    for i, (vp, r, err) in enumerate(
+            watchdog.run_tasks(run_one, tasks, workers, log=_log, beat=_beat), 1):
+        if err:
+            r = {"vp": vp, "ok": False, "reason": err}
+        if r.get("ok"):
+            ok += 1
+            if r.get("fleet"):
+                _queue_fleet(r["fleet"])        # batched: 1 commit per flush
+            if r.get("injected"):
+                rows.append(r)                  # nowcast parquet: routed points only
+                _carry[str(r["vp"])] = {        # fresh entry supersedes carried one
+                    "vp": str(r["vp"]), "lat": r.get("lat"), "lon": r.get("lon"),
+                    "area_km2": r.get("area_km2"), "q": r.get("q"),
+                    "history": r.get("history"), "t0": t0_str}
+            if not r.get("has_upstream") and r["vp"] not in _ineligible:
+                _ineligible.add(r["vp"])         # headwater: drop from nowcast for good
+                new_headwater += 1
+        else:
+            fail += 1
+        # the first completion, every 25th, and at least every 15 min while
+        # points complete: a cold pass (every point warms up from scratch
+        # after a restart) runs for hours, and a slow pass must not look
+        # like a hung one
+        if i == 1 or i % 25 == 0 or time.time() - last_note > 900:
+            last_note = time.time()
+            _log(f"  {i}/{len(pts)} done ({ok} ok, {fail} fail, {up} up, "
+                 f"{len(rows)} routed, {new_headwater} new headwater, "
+                 f"{(time.time() - t_start) / 60:.0f} min)")
+        if (len(rows) - last_pub >= PUBLISH_EVERY
+                or _pending_fleet_bytes() > 150e6):
+            _publish()
+            up += _flush_fleet()
+            last_pub = len(rows)
+            if new_headwater and new_headwater != last_hw_saved:
+                _save_ineligible()          # persist through mid-pass restarts
+                last_hw_saved = new_headwater
 
     if rows and len(rows) != last_pub:
         _publish()                                  # final publish for this pass
@@ -418,7 +419,9 @@ def warm_loop():
         state["phase"] = "NO HF_TOKEN — add the secret in Space settings"
         _log(state["phase"])
         return
-    from hf_data import spaceruntime as rt
+    from hf_data import spaceruntime as rt, watchdog
+    global _hb
+    _hb = watchdog.Heartbeat(MAIN_STALL_S, lambda: watchdog.relaunch(SELF), log=_log).start()
     # the passes run in this process (and in spawned workers, which inherit it)
     os.environ.update(rt.child_env(CACHE))
     os.chdir(SRC)                              # EF5 runs relative to ./EF5/bin/ef5
@@ -427,6 +430,7 @@ def warm_loop():
     _seed_carry()                               # restart must not shrink served coverage
     last_t0 = None
     while True:
+        _beat()
         try:
             t0 = _current_t0()
             if t0 == last_t0:

@@ -28,12 +28,10 @@ from __future__ import annotations
 import argparse
 import glob
 import json
-import multiprocessing
 import os
 import shutil
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -44,6 +42,7 @@ try:
 except Exception:
     pass
 
+from hf_data import watchdog  # noqa: E402  (stdlib only)
 from hf_data.runresult import Outcome  # noqa: E402  (stdlib only)
 
 DEF_START, DEF_END = "2021-07-01", "2026-06-30"      # last 5 y of MRMS coverage
@@ -282,6 +281,10 @@ def main():
     _token()
     os.environ.setdefault("CREST_DEMO_MOCK", "0")
 
+    # the start-up downloads and this loop: if the parent itself stops, exit and
+    # let the runner start a new pass (finished gauges are skipped)
+    hb = watchdog.Heartbeat(3 * 3600, lambda: (watchdog.kill_children(), os._exit(75))).start()
+
     from hf_data import fleetstore
     made = fleetstore.DATASET.create(private=True)
     if not made:
@@ -342,20 +345,13 @@ def main():
     t0 = datetime.fromisoformat(args.start)
     t1 = datetime.fromisoformat(args.end)
     ok = fail = 0
-    # spawn, not fork: the parent's hf-xet transfer runtime (its threads and
-    # locks, started by the COG prefetch) must not be copied into workers - a
-    # forked worker deadlocked on it (futex) on the Jetstream2 VM, 2026-10-27
-    with ProcessPoolExecutor(max_workers=args.workers,
-                             mp_context=multiprocessing.get_context("spawn")) as pool, \
-            open(PROGRESS, "a") as prog:
-        futs = {pool.submit(run_one_gauge, g, t0, t1, args.chunk_days): g
-                for g in todo}
-        for fu in as_completed(futs):
-            try:
-                r = fu.result()
-            except Exception as e:
-                r = {"gauge": futs[fu], "ok": False, "outcome": Outcome.FAILED.value,
-                     "last": f"{type(e).__name__}: {e}"}
+    # supervised, spawned workers: one that hangs is traced, killed and replaced
+    tasks = [(g, (g, t0, t1, args.chunk_days)) for g in todo]
+    with open(PROGRESS, "a") as prog:
+        for g, r, err in watchdog.run_tasks(run_one_gauge, tasks, args.workers, beat=hb.beat):
+            if err:
+                r = {"gauge": g, "ok": False, "outcome": Outcome.FAILED.value,
+                     "last": err[-300:]}
             r["when"] = datetime.now().strftime("%Y-%m-%d %H:%M")
             prog.write(json.dumps(r) + "\n")
             prog.flush()
