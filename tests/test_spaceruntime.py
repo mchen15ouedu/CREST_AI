@@ -269,6 +269,9 @@ def test_child_env_points_caches_at_the_space_cache(monkeypatch):
     assert env["HF_HOME"] == os.path.join("/tmp/crest_cache", "hub")
     assert env["CREST_DEMO_MOCK"] == "0"
     assert env["GDAL_HTTP_MAX_RETRY"] == "5" and env["GDAL_HTTP_RETRY_DELAY"] == "2"
+    for key in ("GDAL_HTTP_CONNECTTIMEOUT", "GDAL_HTTP_TIMEOUT",
+                "GDAL_HTTP_LOW_SPEED_TIME", "GDAL_HTTP_LOW_SPEED_LIMIT"):
+        assert int(env[key]) > 0, key              # GDAL waits forever without them
     assert env["PYTHONUNBUFFERED"] == "1"
     assert env["CREST_FORCING_CACHE_GB"] == "25"
     assert env["AUTOCAL_STATE"] == "/tmp/s"

@@ -181,7 +181,9 @@ def boot_sources(src: str, ef5: str = "/EF5", *, symlink=os.symlink):
 def child_env(cache: str, forcing_cache_gb: str | None = None, **extra) -> dict:
     """Environment for a Space's pipeline work: the real (non-mock) pipeline,
     every cache under `cache` (HF hub blobs in <cache>/hub), GDAL /vsicurl
-    retries on 429/5xx, unbuffered logs. `forcing_cache_gb` is the Space's
+    retries on 429/5xx and timeouts (GDAL has none by default, so a read the
+    network drops blocks its worker forever; same values as the Jetstream2 VM's
+    events.env), unbuffered logs. `forcing_cache_gb` is the Space's
     default forcing-cache cap; a CREST_FORCING_CACHE_GB Space variable wins.
     Secrets (HF_TOKEN, ...) are inherited from os.environ."""
     env = dict(os.environ,
@@ -190,6 +192,10 @@ def child_env(cache: str, forcing_cache_gb: str | None = None, **extra) -> dict:
                HF_HOME=os.path.join(cache, "hub"),
                GDAL_HTTP_MAX_RETRY="5",
                GDAL_HTTP_RETRY_DELAY="2",
+               GDAL_HTTP_CONNECTTIMEOUT="30",
+               GDAL_HTTP_TIMEOUT="600",
+               GDAL_HTTP_LOW_SPEED_TIME="60",
+               GDAL_HTTP_LOW_SPEED_LIMIT="1024",
                PYTHONUNBUFFERED="1")
     if forcing_cache_gb is not None:
         env["CREST_FORCING_CACHE_GB"] = os.environ.get("CREST_FORCING_CACHE_GB",
